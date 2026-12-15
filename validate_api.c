@@ -967,7 +967,7 @@ void sleep_thread(int sec) {
 	and returns its status.
  */
 
-int run_get_status(Task task, int argl, void* args)
+int 	run_get_status(Task task, int argl, void* args)
 {
 	Pid_t pid = Exec(task, argl, args);
 	ASSERT(pid!=NOPROC);
@@ -1256,7 +1256,7 @@ BOOT_TEST(test_detach_after_join,
 	"Test that a thread can be detached after joining")
 {
 
-	run_get_status(detach_after_join_main_thread, 0, NULL);
+    run_get_status(detach_after_join_main_thread, 0, NULL);
 	return 0;
 }
 

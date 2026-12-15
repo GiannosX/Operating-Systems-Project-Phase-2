@@ -24,6 +24,7 @@
 #include "tinyos.h"
 #include "util.h"
 
+
 /*****************************
  *
  *  The Thread Control Block
@@ -101,6 +102,8 @@ typedef struct thread_control_block {
 
 	PCB* owner_pcb; /**< @brief This is null for a free TCB */
 
+	PTCB* ptcb;  /**<@brief owner ptcb*/
+
 	cpu_context_t context; /**< @brief The thread context */
 	Thread_type type; /**< @brief The type of thread */
 	Thread_state state; /**< @brief The state of the thread */
@@ -117,6 +120,8 @@ typedef struct thread_control_block {
 	enum SCHED_CAUSE curr_cause; /**< @brief The endcause for the current time-slice */
 	enum SCHED_CAUSE last_cause; /**< @brief The endcause for the last time-slice */
 
+	int priority;   
+
 #ifndef NVALGRIND
 	unsigned valgrind_stack_id; /**< @brief Valgrind helper for stacks. 
 
@@ -129,6 +134,27 @@ typedef struct thread_control_block {
 #endif
 
 } TCB;
+
+typedef struct process_thread_control_block {
+    TCB* tcb;          /**< @brief Pointer to the thread’s TCB */
+   // PCB* pcb;          /**< @brief Pointer to the parent process PCB */
+
+    Task task;         /**< @brief Function the thread will execute */
+    int argl;          /**< @brief Length of argument */
+    void* args;        /**< @brief Argument pointer */
+
+    int exitval;       /**< @brief Thread’s exit value */
+
+    int exited;        /**< @brief 1 if the thread has exited, else 0 */
+    int detached;      /**< @brief 1 if the thread is detached (not joinable) */
+    CondVar exit_cv;   /**< @brief Condition variable used by ThreadJoin */
+
+    int refcount;      /**< @brief Reference count (for safe freeing) */
+
+    rlnode ptcb_list_node; /**< @brief Intrusive list node for PCB’s thread list */
+
+	  
+} PTCB;
 
 /** @brief Thread stack size.
 
@@ -200,7 +226,7 @@ TCB* cur_thread();
     @param func The function to execute in the new thread.
     @returns  A pointer to the TCB of the new thread, in the @c INIT state.
 */
-TCB* spawn_thread(PCB* pcb, void (*func)());
+TCB* spawn_thread(PCB* pcb,void (*func)());
 
 /**
   @brief Wakeup a blocked thread.

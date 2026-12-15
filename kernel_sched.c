@@ -36,6 +36,18 @@ CCB cctx[MAX_CORES];
 */
 #define CURTHREAD (CURCORE.current_thread)
 
+// Defining the number of priority queues
+#define PRIORITY_QUEUES 1000
+
+#define BOOST_INTERVAL 1000 //boosts priorities every 1000 yields 
+
+
+//Lowest and highest priority indices 
+#define PRIORITY_MIN  0
+#define PRIORITY_MAX (PRIORITY_QUEUES - 1)
+
+
+
 
 /*
 	This can be used in the preemptive context to
@@ -158,6 +170,13 @@ TCB* spawn_thread(PCB* pcb, void (*func)())
 	/* Set the owner */
 	tcb->owner_pcb = pcb;
 
+
+  /*Set  the owner ptcb*/
+	tcb->ptcb=NULL;
+
+	/*max priority on creation*/
+	tcb->priority=PRIORITY_MAX;
+
 	/* Initialize the other attributes */
 	tcb->type = NORMAL_THREAD;
 	tcb->state = INIT;
@@ -225,9 +244,66 @@ void release_TCB(TCB* tcb)
   Both of these structures are protected by @c sched_spinlock.
 */
 
-rlnode SCHED; /* The scheduler queue */
+rlnode SCHED[PRIORITY_QUEUES]; /* The scheduler queue */
 rlnode TIMEOUT_LIST; /* The list of threads with a timeout */
 Mutex sched_spinlock = MUTEX_INIT; /* spinlock for scheduler queue */
+
+
+static unsigned long yield_counter = 0;   // counts yields for periodic boost 
+    
+
+static inline void limit_priority(TCB* tcb) {
+    if (tcb->priority < PRIORITY_MIN) tcb->priority = PRIORITY_MIN;
+    if (tcb->priority > PRIORITY_MAX) tcb->priority = PRIORITY_MAX;
+}
+
+static void mlfq_menu(TCB* tcb,enum SCHED_CAUSE cause){
+	switch(cause){
+		 case SCHED_QUANTUM:
+            //Used full time slice → CPU-bound → lower priority 
+            tcb->priority--;
+            break;
+
+        case SCHED_IO:
+            // Yielded early for I/O → interactive → higher priority 
+            tcb->priority++;
+            break;
+
+        case SCHED_MUTEX:
+            // Optional: repeated mutex waits → lower priority slightly 
+            if (tcb->curr_cause == SCHED_MUTEX && tcb->last_cause == SCHED_MUTEX)
+                tcb->priority--;
+            break;
+
+        default:
+            // SCHED_USER, SCHED_IDLE, etc → no change 
+            break;
+	}
+
+	limit_priority(tcb);
+
+	
+
+	
+}
+
+static int boost_index = PRIORITY_MIN;   //when boosting is needed we boost one thread per call;
+
+static void mlfq_boost(){
+	 if (boost_index >= PRIORITY_MAX){
+        boost_index = PRIORITY_MIN;
+      }
+
+    while (!is_rlist_empty(&SCHED[boost_index])) {
+        rlnode* n = rlist_pop_front(&SCHED[boost_index]);
+        TCB* t = n->tcb;
+        t->priority++;
+        limit_priority(t);
+        rlist_push_back(&SCHED[t->priority], n);
+    }
+
+    boost_index++;
+}
 
 /* Interrupt handler for ALARM */
 void yield_handler() { yield(SCHED_QUANTUM); }
@@ -267,8 +343,10 @@ static void sched_register_timeout(TCB* tcb, TimerDuration timeout)
 */
 static void sched_queue_add(TCB* tcb)
 {
+	//making sure priority is not invalid 
+	limit_priority(tcb);
 	/* Insert at the end of the scheduling list */
-	rlist_push_back(&SCHED, &tcb->sched_node);
+	rlist_push_back(&SCHED[tcb->priority], &tcb->sched_node);
 
 	/* Restart possibly halted cores */
 	cpu_core_restart_one();
@@ -326,13 +404,24 @@ static void sched_wakeup_expired_timeouts()
 */
 static TCB* sched_queue_select(TCB* current)
 {
-	/* Get the head of the SCHED list */
-	rlnode* sel = rlist_pop_front(&SCHED);
 
-	TCB* next_thread = sel->tcb; /* When the list is empty, this is NULL */
+	TCB* next_thread = NULL; //initilizing the next thread 
 
-	if (next_thread == NULL)
-		next_thread = (current->state == READY) ? current : &CURCORE.idle_thread;
+	for(int p=PRIORITY_MAX;p>=PRIORITY_MIN;--p){
+		if(!is_rlist_empty(&SCHED[p])){
+			rlnode* selection=rlist_pop_front(&SCHED[p]);
+			next_thread=selection->tcb;
+			break;
+		}
+	}
+
+	if(next_thread==NULL){
+		if(current->state == READY)
+      next_thread = current;
+    else
+      next_thread = &CURCORE.idle_thread;
+    }
+
 
 	next_thread->its = QUANTUM;
 
@@ -423,6 +512,13 @@ void yield(enum SCHED_CAUSE cause)
 	current->rts = remaining;
 	current->last_cause = current->curr_cause;
 	current->curr_cause = cause;
+	
+	mlfq_menu(current,cause);	
+
+	if(++yield_counter>=BOOST_INTERVAL){
+		mlfq_boost();
+		yield_counter=0;
+	}
 
 	/* Wake up threads whose sleep timeout has expired */
 	sched_wakeup_expired_timeouts();
@@ -521,7 +617,8 @@ static void idle_thread()
  */
 void initialize_scheduler()
 {
-	rlnode_init(&SCHED, NULL);
+ for(int i=0;i<PRIORITY_QUEUES; i++){
+	rlnode_init(&SCHED[i], NULL);}
 	rlnode_init(&TIMEOUT_LIST, NULL);
 }
 

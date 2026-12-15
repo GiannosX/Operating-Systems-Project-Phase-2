@@ -16,7 +16,9 @@
 */ 
 
 #include "tinyos.h"
-#include "kernel_sched.h"
+/**#include "kernel_sched.h"*/
+
+//typedef struct thread_control_block TCB; 
 
 /**
   @brief PID state
@@ -60,7 +62,14 @@ typedef struct process_control_block {
 
   FCB* FIDT[MAX_FILEID];  /**< @brief The fileid table of the process */
 
+  rlnode thread_list;  /**< @brief List of PTCBs belonging to this process */
+  int thread_count;    /**< @brief Number of active threads */
+
+
 } PCB;
+
+
+
 
 
 /**
