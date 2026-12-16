@@ -18,7 +18,12 @@ typedef struct pipe_control_block {
 
 } pipe_cb;
 
-
+/* TODO
+pipe_write(void* pipecb_t, const char* buf, unsigned int n)
+pipe_read(void* pipecb_t, char* buf, unsigned int n)
+pipe_writer_close(void* _pipecb)
+pipe_reader_close(void* _pipecb)
+*/
 
 
 
@@ -64,7 +69,6 @@ int sys_Pipe(pipe_t* pipe)
 	pipe->write = fid[1];
 	return 0;
 
-	return -1;
 }
 
 
