@@ -1,27 +1,7 @@
 #include "kernel_streams.h"
 #include "kernel_cc.h" 
 #include "tinyos.h"
-
-#define PIPE_BUFFER_SIZE 4096
-
-typedef struct pipe_control_block {
-	FCB *reader, *writer; 
-	
-	CondVar has_space; /* Condition variable for the writer */
-	CondVar has_data; /* Condition variable for the reader */
-
-	int w_position, r_position; 
-	int count; /* how many bytes are currently stored in BUFFER (makes it easier 
-				  to check when buffer is full or empty)*/
-	
-	char BUFFER[PIPE_BUFFER_SIZE];
-
-} pipe_cb;
-
-int pipe_write(void* pipecb_t, const char* buf, unsigned int n);
-int pipe_read(void* pipecb_t, char* buf, unsigned int n);
-int pipe_writer_close(void* pipecb_t);
-int pipe_reader_close(void* pipecb_t);
+#include "kernel_pipe.h"
 
 /* pipes have two ends with different permissions so we have to define two file_ops structs*/
 static file_ops reader_file_ops = {
