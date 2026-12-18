@@ -29,7 +29,7 @@ int sys_Pipe(pipe_t* pipe)
 	pipe_cb* pcb = (pipe_cb*)xmalloc(sizeof(pipe_cb));
 	pcb->reader = fcb[0];
 	pcb->writer = fcb[1];
-	pcb->has_space = COND_INIT;
+	pcb->has_space = COND_INIT; /*Initialize condition variables*/
 	pcb->has_data = COND_INIT;
 	pcb->w_position = 0;
 	pcb->r_position = 0;

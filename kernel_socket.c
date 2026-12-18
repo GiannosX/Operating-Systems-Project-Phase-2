@@ -22,10 +22,11 @@ typedef struct peer_socket {
 	pipe_cb* read_pipe; /*Buffer (pipe) which THIS socket reads from */
 } peer_s;
 
-stuct socket_control_block {
-	uint refcount; /*Used to prevent bugs in case of active threads after 
+struct socket_control_block {
+	uint refcount; /*Amount of FCBs + Threads connected/sleeping for the socket.
+					Used to prevent bugs in case of active threads after 
 					freeing the socket. For example if FCB->refcount==0 then 
-					free(scb) which would cause bugs if there are still threads*/
+					free(scb) which would cause bugs if there are still threads sleeping*/
 	FCB* fcb;	
 	socket_type type; 
 	port_t port; 
@@ -36,20 +37,161 @@ stuct socket_control_block {
 	};
 };
 
+typedef struct connection_request {
+	int admitted;	/*(boolean): 0 until Accept() admits it, then 1*/
+	socket_cb* peer; /* client's socket control block */
+	CondVar connected_cv; /* Client's condition variable while waiting in queue */
+	rlnode queue_node; /* Intruisive list node queue of requests*/
+} connection_request;
+
+socket_cb* PORT_MAP[MAX_PORT + 1] = {NULL}; /* index 0 is NOPORT so we need +1 memory slots*/
+
+int socket_read(void* sock, char* buf, unsigned int size);
+int socket_write(void* sock, const char* buf, unsigned int size);
+int socket_close(void* sock);
+
+/*Only one socket_file_ops structure here because sockets can read and write*/
+static file_ops socket_file_ops = {
+	.Open = NULL,
+	.Read = socket_read,
+	.Write = socket_write, 
+	.Close = socket_close
+};
+
+
+
 Fid_t sys_Socket(port_t port)
 {
-	return NOFILE;
+	if (port < NOPORT || port > MAX_PORT)
+		return NOFILE;	
+
+	/*reserve 1 fcb and its fid (fd)*/
+	Fid_t fid;
+	FCB* fcb;
+	if (!FCB_reserve(1, &fid, &fcb))
+		return NOFILE;
+	
+	socket_cb* scb = (socket_cb*)xmalloc(sizeof(socket_cb));
+	scb->refcount = 1;
+	scb->fcb = fcb;
+	scb->type = SOCKET_UNBOUND;
+	scb->port = port;
+
+	fcb->streamobj = scb;
+	fcb->streamfunc = &socket_file_ops;
+
+	return fid;
 }
 
-int sys_Listen(Fid_t sock)
+/*helper function to get the socket from an fid.*/
+static socket_cb* get_scb(Fid_t fid) {
+	FCB* fcb = get_fcb(fid);
+	/*if fcb doesnt exist or is not connected to a socket: return NULL*/
+	if (fcb == NULL || fcb->streamfunc != &socket_file_ops) 
+		return NULL;
+	return (socket_cb*)fcb->streamobj;
+}
+
+int sys_Listen(Fid_t sock) /* turns an unbound socket into a listener*/
 {
-	return -1;
+	socket_cb* scb = get_scb(sock);
+	/*return -1 if: socket is null, port is (NOPORT), port is already being used, socket type is not unbound */
+	if (scb == NULL || scb->port == NOPORT || PORT_MAP[scb->port] != NULL || scb->type != SOCKET_UNBOUND) 
+		return -1;
+	
+	PORT_MAP[scb->port] = scb; /*add the socket to the port map*/
+	scb->type = SOCKET_LISTENER;
+	rlnode_init(&scb->listener_s.queue, NULL); /*initiate the request queue (empty)*/
+	scb->listener_s.req_available = COND_INIT;
+
+	return 0;
 }
 
 
+
+/*waits for a client request (Connect()), creates the server's socket, connects them with pipes*/
 Fid_t sys_Accept(Fid_t lsock)
 {
-	return NOFILE;
+	socket_cb* lscb = get_scb(lsock);
+	/*if socket is not a listener (or is null) return NOFILE*/
+	if (lscb == NULL || lscb->type != SOCKET_LISTENER)
+		return NOFILE;
+
+	lscb->refcount++; /*increase refcount for the possibility of a sleeping thread*/
+	while (is_rlist_empty(&lscb->listener_s.queue) && PORT_MAP[lscb->port] != NULL) {
+		kernle_wait(&lscb->listener_s.req_available, SCHED_IO);
+	}
+	
+	/*in calse listener was closed while it was sleeping, free the listener and return NOFILE*/
+	if (PORT_MAP[lscb->port] == NULL) {
+		lscb->refcount--;
+		if (lscb->refcount == 0)
+			free(lscb);
+		
+		return NOFILE;
+	}
+
+	/*pop the first request from the queue and cast its data tp a connection_request structure*/
+	rlnode* req_node = rlist_pop_front(&lscb->listener_s.queue);
+	connection_request* req = (connection_request*)req_node->obj;
+
+	Fid_t peer_fid = sys_Socket(NOPORT); /*initialize the server socket*/
+
+	/*if there are no file descriptors left, free the listener and return NOFILE*/
+	if (peer_fid == NOFILE) {
+		lscb->refcount--;
+		if (lscb->refcount == 0)
+			free(lscb);
+		
+		return NOFILE;
+	}
+
+	socket_cb* peer1 = req->peer; /*PEER 1 = client's peer socket*/
+	socket_cb* peer2 = get_scb(peer_fid); /*PEER 2 = server's peer socket*/
+
+	req->admitted = 1; 
+	
+	/*make both sockets peer type*/
+	peer1->type = SOCKET_PEER;
+	peer2->type = SOCKET_PEER;
+	/*make the peer of each socket the coresponding peer*/
+	peer1->peer_s.peer = peer2;
+	peer2->peer_s.peer = peer1;
+
+	/*initialize the two pipes connecting the peer sockets*/
+	pipe_cb* pipe1 = (pipe_cb*)xmalloc(sizeof(pipe_cb));
+	pipe_cb* pipe2 = (pipe_cb*)xmalloc(sizeof(pipe_cb));
+
+	pipe1->reader = peer2->fcb; /*server reads from pipe 1*/
+	pipe1->writer = peer1->fcb; /*client writes to pipe 1*/
+	pipe2->reader = peer1->fcb; /*client reads from pipe 2*/
+	pipe2->writer = peer2->fcb; /*server writes to pipe 2*/
+
+	/*initialize pipe's parameters*/
+	pipe1->has_data = COND_INIT;
+	pipe1->has_space = COND_INIT;
+	pipe2->has_data = COND_INIT;
+	pipe2->has_space = COND_INIT;
+	pipe1->w_position = 0;
+	pipe1->r_position = 0;
+	pipe1->count = 0;
+	pipe2->w_position = 0;
+	pipe2->r_position = 0;
+	pipe2->count = 0;
+
+	/*Wire the peer sockets to the pipes*/
+	peer1->peer_s.read_pipe = pipe2; /*client reads from pipe 2*/
+	peer1->peer_s.write_pipe = pipe1; /*client writes to pipe 1*/
+	peer2->peer_s.read_pipe = pipe1; /*server reads from pipe 1*/
+	peer2->peer_s.write_pipe = pipe2; /*server writes to pipe 2*/
+
+	kernel_signal(&req->connected_cv); /*wake up the client with the CV*/
+
+	lscb->refcount--;
+	if (lscb->refcount == 0)
+		free(lscb);
+	return peer_fid;
+	
 }
 
 
@@ -61,6 +203,19 @@ int sys_Connect(Fid_t sock, port_t port, timeout_t timeout)
 
 int sys_ShutDown(Fid_t sock, shutdown_mode how)
 {
+	return -1;
+}
+
+//TODO
+int socket_read(void* sock, char* buf, unsigned int size) {
+	return -1;
+}
+
+int socket_write(void* sock, const char* buf, unsigned int size) {
+	return -1;
+}
+
+int socket_close(void* sock) {
 	return -1;
 }
 

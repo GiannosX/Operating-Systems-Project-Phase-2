@@ -16,7 +16,7 @@ typedef struct pipe_control_block {
     int w_position, r_position;
     int count;
 
-    char BUFFER[PIPE_BIFFER_SIZE];
+    char BUFFER[PIPE_BUFFER_SIZE];
 } pipe_cb;
 
 int pipe_write(void* pipecb_t, const char* buf, unsigned int n);
