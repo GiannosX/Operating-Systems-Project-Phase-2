@@ -5,7 +5,7 @@
 #include "kernel_streams.h"
 #include "kernel_cc.h"
 
-#define PIPE_BIFFER_SIZE 4096
+#define PIPE_BUFFER_SIZE 4096
 
 typedef struct pipe_control_block {
     FCB *reader, *writer;
