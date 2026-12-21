@@ -118,12 +118,12 @@ Fid_t sys_Accept(Fid_t lsock)
 		return NOFILE;
 
 	lscb->refcount++; /*increase refcount for the possibility of a sleeping thread*/
-	while (is_rlist_empty(&lscb->listener_s.queue) && PORT_MAP[lscb->port] != NULL) {
-		kernle_wait(&lscb->listener_s.req_available, SCHED_IO);
+	while (is_rlist_empty(&lscb->listener_s.queue) && PORT_MAP[lscb->port] == lscb) {
+		kernel_wait(&lscb->listener_s.req_available, SCHED_IO);
 	}
 	
 	/*in calse listener was closed while it was sleeping, free the listener and return NOFILE*/
-	if (PORT_MAP[lscb->port] == NULL) {
+	if (PORT_MAP[lscb->port] != lscb) {
 		lscb->refcount--;
 		if (lscb->refcount == 0)
 			free(lscb);
@@ -185,7 +185,8 @@ Fid_t sys_Accept(Fid_t lsock)
 	peer2->peer_s.read_pipe = pipe1; /*server reads from pipe 1*/
 	peer2->peer_s.write_pipe = pipe2; /*server writes to pipe 2*/
 
-	kernel_signal(&req->connected_cv); /*wake up the client with the CV*/
+	kernel_signal(&req->connected_cv); /*wake up the client with the CV.
+					(Use kernel_signal instead of kernel_broadcast to wake up only one thread on that cv)*/
 
 	lscb->refcount--;
 	if (lscb->refcount == 0)
@@ -194,10 +195,50 @@ Fid_t sys_Accept(Fid_t lsock)
 	
 }
 
-
+/*Pushes a request onto the listener's queue and waits up to timeout for the listener to Accept() and admit it*/
 int sys_Connect(Fid_t sock, port_t port, timeout_t timeout)
 {
-	return -1;
+	socket_cb* scb = get_scb(sock); /*client's socket*/
+	/*check if socket is null, if socket type is not unbound, if port is inside the limits and if the socket of that port exists*/
+	if (scb == NULL || scb->type != SOCKET_UNBOUND || port <= NOPORT || port > MAX_PORT) {
+		return -1;
+	}
+	
+	socket_cb* lscb = PORT_MAP[port];
+	if (lscb == NULL)
+		return -1;
+
+	scb->refcount++; /*increase the refcount of the client's socket to protect it*/
+
+	/*initialize the connection request*/
+	connection_request req;
+	req.admitted = 0;
+	req.peer = scb;  /*request's peer is the client*/
+	req.connected_cv = COND_INIT;
+	rlnode_init(&req.queue_node, &req);
+
+	/*push the new connection request into the listener's queue*/
+	rlist_push_back(&lscb->listener_s.queue, &req.queue_node);
+	kernel_signal(&lscb->listener_s.req_available); /*wake up the listener if he is sleeping*/
+
+	/*kernel_wait for the CV or the timeout*/
+	while (req.admitted == 0) {
+		if (!kernel_timedwait(&req.connected_cv, SCHED_IO, timeout))
+			break;
+	}
+
+	scb->refcount--;
+	if (scb->refcount == 0)
+		free(scb);
+
+	/*if the request timed out then remove it from the listener's request queue and return -1*/
+	if (req.admitted == 0) {
+		rlist_remove(&req.queue_node);
+		return -1;
+	}
+
+	/*if the request was accepted return 0*/
+	return 0;
 }
 
 
