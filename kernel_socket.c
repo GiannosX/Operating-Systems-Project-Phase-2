@@ -221,9 +221,10 @@ int sys_Connect(Fid_t sock, port_t port, timeout_t timeout)
 	rlist_push_back(&lscb->listener_s.queue, &req.queue_node);
 	kernel_signal(&lscb->listener_s.req_available); /*wake up the listener if he is sleeping*/
 
+	TimerDuration dur = (timeout == NO_TIMEOUT) ? NO_TIMEOUT : timeout * 1000ul;  /*change timeout from miliseconds to microseconds and to TimerDuration type*/
 	/*kernel_wait for the CV or the timeout*/
 	while (req.admitted == 0) {
-		if (!kernel_timedwait(&req.connected_cv, SCHED_IO, timeout))
+		if (!kernel_timedwait(&req.connected_cv, SCHED_IO, dur))
 			break;
 	}
 
@@ -317,6 +318,7 @@ int socket_close(void* sock) {
 		}
 		/*wake up all sleeping threads in sys_Accept*/
 		kernel_broadcast(&scb->listener_s.req_available);
+		break;
 
 		case SOCKET_PEER: /*make read and write pipes null and then the peer socket null*/
 		if (scb->peer_s.read_pipe != NULL) {
@@ -328,6 +330,10 @@ int socket_close(void* sock) {
 			scb->peer_s.write_pipe = NULL;
 		}
 		scb->peer_s.peer = NULL;
+		break;
+
+		case SOCKET_UNBOUND: 
+		break;
 	}
 	scb->fcb = NULL; /*clear pointer to the fcb*/
 
