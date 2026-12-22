@@ -95,7 +95,7 @@ int pipe_read(void* pipecb_t, char* buf, unsigned int n) {
 		pcb->count--;
 	}
 
-	kernel_broadcast(&pcb->has_space);  /*buffer now has space so writers can wake up*/
+	kernel_broadcast(&pcb->has_space);  /*buffer now has space so blocked writers can wake up*/
 
 	return read;  /*return the amount of bytes read */
 }

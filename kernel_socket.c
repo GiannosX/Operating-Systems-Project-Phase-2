@@ -241,22 +241,100 @@ int sys_Connect(Fid_t sock, port_t port, timeout_t timeout)
 	return 0;
 }
 
-
+/*shuts down connection between the peer socket and its write pipe, read pipe, or both pipes*/
 int sys_ShutDown(Fid_t sock, shutdown_mode how)
 {
-	return -1;
+	socket_cb* scb = get_scb(sock);
+
+	if (scb==NULL || scb->type != SOCKET_PEER)
+		return -1;
+	
+	switch (how) { /*if not null: pipe_close and make it null*/
+		case SHUTDOWN_READ: 
+		if (scb->peer_s.read_pipe != NULL) {
+			pipe_reader_close(scb->peer_s.read_pipe);
+			scb->peer_s.read_pipe = NULL;
+		}
+		break; 
+		
+		case SHUTDOWN_WRITE:
+		if (scb->peer_s.write_pipe != NULL) {
+			pipe_writer_close(scb->peer_s.write_pipe);
+			scb->peer_s.write_pipe = NULL;
+		}
+		break; 
+
+		case SHUTDOWN_BOTH:
+		if (scb->peer_s.read_pipe != NULL) {
+			pipe_reader_close(scb->peer_s.read_pipe);
+			scb->peer_s.read_pipe = NULL;
+		}
+		if (scb->peer_s.write_pipe != NULL) {
+			pipe_writer_close(scb->peer_s.write_pipe);
+			scb->peer_s.write_pipe = NULL;
+		}
+		break;
+
+		default: return -1; /*if not one of three shutdown modes are selected return -1*/
+	}
+	return 0;
+
 }
 
-//TODO
+
 int socket_read(void* sock, char* buf, unsigned int size) {
-	return -1;
+	socket_cb* scb = (socket_cb*)sock;
+	/*checks before reading from read pipe*/
+	if (scb == NULL || scb->type != SOCKET_PEER || scb->peer_s.read_pipe == NULL)
+		return -1;
+
+	return pipe_read(scb->peer_s.read_pipe, buf, size); /*read from this peer's read pipe*/
 }
 
 int socket_write(void* sock, const char* buf, unsigned int size) {
-	return -1;
+	socket_cb* scb = (socket_cb*)sock;
+	/*checks before writing to write pipe*/
+	if (scb == NULL || scb->type != SOCKET_PEER || scb->peer_s.write_pipe == NULL)
+		return -1;
+
+	return pipe_write(scb->peer_s.write_pipe, buf, size); /*write to this peer's write pipe*/
 }
 
+/*called automatically when socket's FCB->refcount hits 0*/
 int socket_close(void* sock) {
-	return -1;
+	socket_cb* scb = (socket_cb*)sock;
+
+	if (scb == NULL)
+		return -1;
+
+	switch (scb->type) {
+		case SOCKET_LISTENER:  
+		/*remove listener from port map */
+		PORT_MAP[scb->port] = NULL;
+		/*unlink requests from listener's queue so they dont point into freed memory*/
+		while (!is_rlist_empty(&scb->listener_s.queue)) {
+			rlist_pop_front(&scb->listener_s.queue);
+		}
+		/*wake up all sleeping threads in sys_Accept*/
+		kernel_broadcast(&scb->listener_s.req_available);
+
+		case SOCKET_PEER: /*make read and write pipes null and then the peer socket null*/
+		if (scb->peer_s.read_pipe != NULL) {
+			pipe_reader_close(scb->peer_s.read_pipe);
+			scb->peer_s.read_pipe = NULL;
+		}
+		if (scb->peer_s.write_pipe != NULL) {
+			pipe_writer_close(scb->peer_s.write_pipe);
+			scb->peer_s.write_pipe = NULL;
+		}
+		scb->peer_s.peer = NULL;
+	}
+	scb->fcb = NULL; /*clear pointer to the fcb*/
+
+	scb->refcount--;
+	if (scb->refcount == 0) /*free the socket only if the socket's refcount is 0*/ 
+		free(scb); 
+	
+	return 0;
 }
 
