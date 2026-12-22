@@ -354,10 +354,81 @@ void sys_Exit(int exitval)
   
 }
 
+typedef struct procinfo_control_block {
+  procinfo info; /*holds the current process'es info*/ 
+  int cursor;  /*current index in process table PT[cursor]*/
+} procinfo_cb;
+
+unsigned int procinfo_read(void* this, char* buf, unsigned int size);
+int procinfo_close(void* this);
+
+/*read only file operations table*/
+static file_ops procinfo_ops = {
+  .Open = NULL, 
+  .Read = procinfo_read, 
+  .Write = NULL,  
+  .Close = procinfo_close
+};
+
+unsigned int procinfo_read(void* this, char* buf, unsigned int size) {
+  procinfo_cb* picb = (procinfo_cb*)this;
+  /*check for null picb or null buffer*/
+  if (picb == NULL || buff == NULL)
+    return -1;
+  /*skip all the free pids*/
+  while (picb->cursor < MAX_PROC && PT[picb->cursor].pstate == FREE) {
+    picb->cursor++;
+  }
+  /*check for EOF*/
+  if (picb->cursor >=MAX_PROC) return 0;
+
+  PCB* PCB = &PT[picb->cursor];
+  /*zeroes bytes for the procinfo struct*/
+  memset(&picb->info, 0, sizeof(procinfo));
+  /*Copy all the info of the pcb*/
+  picb->info.pid = get_pid(pcb);
+  picb->info.ppid = get_pid(pcb->parent);
+  picb->info.alive = (pcb->pstate == ALIVE) ? 1 : 0;
+  picb->info.thread_count = pcb->thread_count;
+  picb->info.main_task = pcb->main_task;
+  picb->info.argl = pcb->argl; /*the real length of bytes (could be > PROCINFO_MAX_ARGS_SIZE)*/
+
+  if (pcb->args != NULL && pcb->argl > 0) {
+    int copy_len = (pcb->argl < PROCINFO_MAX_ARGS_SIZE) ? pcb->argl : PROCINFO_MAX_ARGS_SIZE; /*clip the amount of bytes to PROCINFO_MAX_ARGS_SIZE*/
+    memcpy(picb->info.args, pcb->args, copy_len); /*copy the clipped amount of bytes*/
+  }
+
+  unsigned int bytes_to_copy = (size < sizeof(procinfo)) ? size : sizeof(procinfo); /*clip the bytes to be <=sizeof(procinfo)*/
+  memcpy(buf, (char*)&picb->info, bytes_to_copy); /*copy the bytes to the buffer */
+  picb->cursor++;
+
+  return bytes_to_copy;
+}
+
+int procinfo_close(void* this) {
+  procinfo_cb* picb = (procinfo_cb*)this; 
+  if (picb == NULL)
+    return -1;
+
+  free(picb);
+  return 0;
+}
 
 
 Fid_t sys_OpenInfo()
 {
-	return NOFILE;
+  /*reserve one FD and one FCB*/
+	fid_t fid;
+  FCB fcb;
+  if (!FCB_reserve(1, &fid, &fcb))
+    return NOFILE;
+  /*initiallize the procinfo*/
+  procinfo_cb* picb = (procinfo_cb*)xmalloc(sizeof(procinfo_cb));
+  picb->cursor = 0;
+  /*set the streamobj and streamfunc of the FCB to be the picb*/
+  fcb->streamobj = picb; 
+  fcb->streamfunc = &procinfo_ops;
+
+  return fid;
 }
 
