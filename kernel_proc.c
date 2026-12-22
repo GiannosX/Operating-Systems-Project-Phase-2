@@ -359,7 +359,7 @@ typedef struct procinfo_control_block {
   int cursor;  /*current index in process table PT[cursor]*/
 } procinfo_cb;
 
-unsigned int procinfo_read(void* this, char* buf, unsigned int size);
+int procinfo_read(void* this, char* buf, unsigned int size);
 int procinfo_close(void* this);
 
 /*read only file operations table*/
@@ -370,10 +370,10 @@ static file_ops procinfo_ops = {
   .Close = procinfo_close
 };
 
-unsigned int procinfo_read(void* this, char* buf, unsigned int size) {
+int procinfo_read(void* this, char* buf, unsigned int size) {
   procinfo_cb* picb = (procinfo_cb*)this;
   /*check for null picb or null buffer*/
-  if (picb == NULL || buff == NULL)
+  if (picb == NULL || buf == NULL)
     return -1;
   /*skip all the free pids*/
   while (picb->cursor < MAX_PROC && PT[picb->cursor].pstate == FREE) {
@@ -382,7 +382,7 @@ unsigned int procinfo_read(void* this, char* buf, unsigned int size) {
   /*check for EOF*/
   if (picb->cursor >=MAX_PROC) return 0;
 
-  PCB* PCB = &PT[picb->cursor];
+  PCB* pcb = &PT[picb->cursor];
   /*zeroes bytes for the procinfo struct*/
   memset(&picb->info, 0, sizeof(procinfo));
   /*Copy all the info of the pcb*/
@@ -418,8 +418,8 @@ int procinfo_close(void* this) {
 Fid_t sys_OpenInfo()
 {
   /*reserve one FD and one FCB*/
-	fid_t fid;
-  FCB fcb;
+	Fid_t fid;
+  FCB* fcb;
   if (!FCB_reserve(1, &fid, &fcb))
     return NOFILE;
   /*initiallize the procinfo*/
